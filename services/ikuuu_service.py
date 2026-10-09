@@ -1,9 +1,15 @@
 # services/ikuuu_service.py
 import json
 import os
+import re
 from typing import Any, Dict, List
 
 from .base_service import CheckinService
+
+
+NEW_ACCOUNT_RE = re.compile(r"^\s*(?:(?:set-)?cookie\s*:|[A-Za-z0-9_.\-]+\s*=)", re.I)
+PSEUDO_HEADER_RE = re.compile(
+    r"(?i)\b(?:set-cookie|cookie|host|referer|origin|user-agent|connection|cache-control)\s*:")
 
 
 class IkuuuService(CheckinService):
@@ -20,23 +26,39 @@ class IkuuuService(CheckinService):
         self.base_url = os.environ.get("IKUUU_BASE_URL", "https://ikuuu.org").rstrip("/")
         print(f"ikuuu baseurl = {self.base_url}")
 
+    # ikuuu 是 PHP/ThinkPHP 系：只发个裸 POST 不带浏览器头，一律被当成游客 -> 重定向到登录页。
+    @staticmethod
+    def _build_headers(base_url, cookie):
+        headers = {
+            "accept": "application/json, text/plain, */*",
+            "accept-language": "zh-CN,zh;q=0.9,en;q=0.8",
+            "x-requested-with": "XMLHttpRequest",
+            "sec-fetch-mode": "cors",
+            "sec-fetch-site": "same-origin",
+            "sec-fetch-dest": "empty",
+            "cookie": cookie,
+            "referer": f"{base_url}/user",
+            "origin": base_url,
+        }
+        return headers
+
     @property
     def service_name(self) -> str:
         return "iKuuu"
 
     def get_account_configs(self) -> List[Dict[str, Any]]:
         """从环境变量解析 iKuuu 账号配置（Cookie 方式）。"""
-        cookies_str = os.environ.get("IKUUU_COOKIE", "")
-        if not cookies_str:
+        raw = os.environ.get("IKUUU_COOKIE", "")
+        if not raw:
             raise ValueError("iKuuu cookie (IKUUU_COOKIE) 未配置！")
 
-        cookies = [cookie.strip() for cookie in cookies_str.split("||") if cookie.strip()]
+        cookies = IkuuuService.parse_cookies(raw)
         if not cookies:
             raise ValueError("iKuuu cookie 解析失败，请检查 IKUUU_COOKIE 格式！")
 
         configs: List[Dict[str, Any]] = []
         for cookie in cookies:
-            account_id = cookie[:10] + "..."
+            account_id = self._account_label(cookie)
             configs.append(
                 {
                     "cookie": cookie,
@@ -45,6 +67,75 @@ class IkuuuService(CheckinService):
                 }
             )
         return configs
+
+    @staticmethod
+    def parse_cookies(raw: str) -> List[str]:
+        """把 IKUUU_COOKIE 原文拆成多条「账号 cookie」。
+
+        两种输入都能吃:
+          1. 旧格式：多条 cookie 用 `||` 分隔。
+          2. 浏览器整段复制：一段是 `Cookie: PHPSESSID=..; session=..`，可重复多段。
+
+        关键修复：旧实现无条件按 `||` 切分，而浏览器从 DevTools 复制出来的
+        session 值本身就是 base64/URL 编码串，里面天然带 `||`，于是本来一个
+        账号会被切成 6 段残缺 cookie（这正是"所有账号都显示 PHPSESSID=.."的
+        根因）。现在只有在整串里出现 `Cookie:`/`Set-Cookie:` 前缀时才按它分段，
+        否则才退回 `||` 分隔。
+        """
+        norm = raw.replace("\r", "\n")
+        if NEW_ACCOUNT_RE.search(norm):
+            chunks = [c.strip() for c in
+                      re.split(r"(?m)(?=\s*(?:set-)?cookie\s*:)", norm, flags=re.I)
+                      if c.strip()]
+        else:
+            chunks = [c.strip() for c in norm.split("||") if c.strip()]
+
+        out = []
+        for chunk in chunks:
+            chunk = PSEUDO_HEADER_RE.sub(" ; ", chunk)
+            parts = []
+            for seg in chunk.replace("\n", ";").split(";"):
+                seg = seg.strip()
+                if not seg or "=" not in seg:
+                    continue
+                name = seg.split("=", 1)[0].strip()
+                if not name:
+                    continue
+                parts.append(seg)
+            if parts:
+                out.append("; ".join(parts))
+        return out
+
+    @staticmethod
+    def _account_label(cookie: str) -> str:
+        """生成稳定、可读、又不泄露登录态的账号标识。
+
+        旧实现直接取 cookie 前 10 个字符，iKuuu 的 cookie 开头通常是
+        `PHPSESSID=xxxxxxxxxx`，结果所有账号都显示成同一个 "PHPSESSID=.."，
+        而且这个标识本身不含登录态，换 cookie 也看不出区别。
+        现在对每个 cookie 值取 sha1 短哈希再按名字排序拼接，
+        既不会显示登录态，不同账号也必然不同。
+        """
+        import hashlib
+
+        items = []
+        for seg in cookie.split(";"):
+            seg = seg.strip()
+            if not seg or "=" not in seg:
+                continue
+            name, val = seg.split("=", 1)
+            name = name.strip()
+            # 过滤掉浏览器复制时夹带的伪头 (Cookie: / Host: / ...)
+            if name.lower() in ("cookie", "host", "referer", "origin",
+                                "user-agent", "connection"):
+                continue
+            h = hashlib.sha1(val.encode("utf-8")).hexdigest()[:5]
+            items.append((name.lower(), h))
+
+        items.sort()
+        if items:
+            return "ck:" + "".join(h for _, h in items)[:10] + ".."
+        return "ck:unknown.."
 
     def _is_already_checked_in(self, result: Dict[str, Any]) -> bool:
         """判断是否已经签到过。"""
@@ -95,18 +186,21 @@ class IkuuuService(CheckinService):
         checkin_url = f"{account_config['base_url']}/user/checkin"
         print(f"      checkin_url = {checkin_url}")
 
-        headers = {
-            "cookie": account_config["cookie"],
-            "referer": f"{account_config['base_url']}/user",
-            "origin": account_config["base_url"],
-        }
+        headers = self._build_headers(account_config["base_url"], account_config["cookie"])
 
-        response = self.make_request("POST", checkin_url, headers=headers)
+        # 关键: 不要让 requests 自动跟随 302。未登录时 /user/checkin 会 302 到
+        # /auth/login，跟随之后拿到的是 200 的登录页 HTML，反而看不出真正的失败原因。
+        response = self.make_request("POST", checkin_url, headers=headers,
+                                     allow_redirects=False)
 
-        if response.history:
-            redirect_chain = " -> ".join(f"{r.status_code}({r.url})" for r in response.history)
-            print(f"      [诊断] 发生重定向: {redirect_chain} -> {response.url}")
-            print("      [诊断] 重定向通常意味着 cookie 过期或域名变化，请检查 IKUUU_COOKIE 和 IKUUU_BASE_URL")
+        if response.status_code in (301, 302, 303, 307, 308):
+            location = response.headers.get("Location", "")
+            print(f"      [诊断] {response.status_code} 重定向 -> {location}")
+            print("      [诊断] 这是未登录/登录态失效的信号（cookie 过期，或复制时漏了 session 项）")
+            raise ValueError(
+                f"iKuuu 签到被重定向到 {location or '登录页'}，cookie 无效或已过期，"
+                "请更新 IKUUU_COOKIE"
+            )
 
         content_type = response.headers.get("Content-Type", "")
         if "application/json" not in content_type:
