@@ -38,20 +38,40 @@ def _push_tg(bot_token: str, chat_id: str, content: str) -> bool:
     """
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
     headers = {'Content-Type': 'application/json'}
+
+    def _post(payload):
+        return requests.post(url, json=payload, headers=headers, timeout=30)
+
     payload = {
         'chat_id': chat_id,
         'text': content,
-        'parse_mode': 'Markdown'
+        'parse_mode': 'Markdown',
+        'disable_web_page_preview': True,
     }
     try:
-        response = requests.post(url, json=payload, headers=headers, timeout=30)
-        if response.status_code == 200:
+        response = _post(payload)
+
+        # Markdown 解析失败(日志里带 * _ ` 等字符时很常见)会导致 400，
+        # 旧代码到这里直接放弃推送 -> 表现为"没收到消息"。
+        # 这里降级成纯文本再试一次。
+        if response.status_code == 400 and 'parse' in response.text.lower():
+            print("Telegram Markdown 解析失败，降级为纯文本重试...")
+            payload.pop('parse_mode', None)
+            response = _post(payload)
+
+        if response.status_code == 200 and response.json().get('ok'):
             return True
-        else:
-            print(f"Telegram 推送失败: {response.text}")
-            return False
+
+        print(f"Telegram 推送失败: HTTP {response.status_code} {response.text[:300]}")
+        if response.status_code == 400 and 'chat not found' in response.text:
+            print("  原因: TG_CHAT_ID 不对，用 @userinfobot 查你的数字用户 ID。")
+        elif response.status_code == 403:
+            print("  原因: bot 被屏蔽，或 token 无效/被 @BotFather 吊销。")
+        return False
     except Exception as e:
         print(f"Telegram 推送异常: {e}")
+        print("  如果是域名解析/连接失败，说明出口连不上 api.telegram.org，"
+              "需要给 Actions 配 HTTP_PROXY / HTTPS_PROXY。")
         return False
 
 def send_notification(title: str, content: str):
