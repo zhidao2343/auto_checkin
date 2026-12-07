@@ -48,14 +48,16 @@ class IkuuuService(CheckinService):
 
     def get_account_configs(self) -> List[Dict[str, Any]]:
         """从环境变量解析 iKuuu 账号配置（Cookie 方式）。"""
-        raw = os.environ.get("IKUUU_COOKIE", "")
-        raw2 = os.environ.get("IKUUU_COOKIE_2", "")
-        if raw2:
-            raw = (raw + "||" + raw2) if raw else raw2
-        if not raw:
+        # 两个 secret 各自解析后合并：不要用 "||" 拼成一串再解析，
+        # parse_cookies 里的 NEW_ACCOUNT_RE 会把 "name=" 开头的串也当成
+        # "Cookie:" 前缀格式，导致 "||" 分隔失效、两个账号被揉成一条。
+        cookies: List[str] = []
+        for _env in ("IKUUU_COOKIE", "IKUUU_COOKIE_2"):
+            _raw = os.environ.get(_env, "")
+            if _raw:
+                cookies.extend(IkuuuService.parse_cookies(_raw))
+        if not cookies:
             raise ValueError("iKuuu cookie (IKUUU_COOKIE) 未配置！")
-
-        cookies = IkuuuService.parse_cookies(raw)
         if not cookies:
             raise ValueError("iKuuu cookie 解析失败，请检查 IKUUU_COOKIE 格式！")
 
