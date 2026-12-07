@@ -36,9 +36,6 @@ jobs:
         env:
           # 需要添加Action Secrets
           # 添加Action Secrets的路径如下：Settings -> Security -> Secrets and variables -> Actions -> New repository secrets
-          # glados配置，用||隔开
-          GR_COOKIE: ${{ secrets.GR_COOKIE }}
-          GLADOS_BASE_URL: ${{ secrets.GLADOS_BASE_URL }}
           # ikuuu配置，用||隔开
           IKUUU_COOKIE: ${{ secrets.IKUUU_COOKIE }}
           IKUUU_COOKIE_2: ${{ secrets.IKUUU_COOKIE_2 }}
