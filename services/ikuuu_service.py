@@ -49,6 +49,9 @@ class IkuuuService(CheckinService):
     def get_account_configs(self) -> List[Dict[str, Any]]:
         """从环境变量解析 iKuuu 账号配置（Cookie 方式）。"""
         raw = os.environ.get("IKUUU_COOKIE", "")
+        raw2 = os.environ.get("IKUUU_COOKIE_2", "")
+        if raw2:
+            raw = (raw + "||" + raw2) if raw else raw2
         if not raw:
             raise ValueError("iKuuu cookie (IKUUU_COOKIE) 未配置！")
 
