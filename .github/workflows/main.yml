@@ -23,7 +23,7 @@ jobs:
         uses: actions/setup-python@v5
         with:
           # 设置运行脚本的 Python 版本，建议使用稳定版本
-          python-version: '3.8'
+          python-version: '3.12'
           # 增加缓存，加快速度
           cache: 'pip'
 
