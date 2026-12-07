@@ -1,0 +1,35 @@
+name: KeepAlive
+
+# 每月 1 号推一次空提交，防止 GitHub 在仓库 60 天无 push 后停掉定时任务。
+# 主签到 workflow（main.yml）只有 schedule + workflow_dispatch，不含保活，
+# 所以单独加这一个文件。push 由 GH_ACCESS_TOKEN（已有 secret，repo 权限）
+# 完成，仓库默认 workflow 权限是 read-only，单靠 GITHUB_TOKEN 推不上去。
+# 注意：main.yml 只在 schedule / workflow_dispatch 时跑，push 不会触发它，
+# keepalive.yml 自身也只在 schedule / workflow_dispatch 时跑，所以不会自循环。
+
+on:
+  schedule:
+    - cron: "0 0 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GH_ACCESS_TOKEN }}
+          fetch-depth: 0
+      - name: Update keepalive timestamp
+        run: |
+          date -u +"%Y-%m-%dT%H:%M:%SZ" > .github/keepalive.txt
+      - name: Commit and push if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .github/keepalive.txt
+          git diff --cached --quiet || git commit -m "chore: keepalive $(date -u +%Y-%m-%d)"
+          git push
